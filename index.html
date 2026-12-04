@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>MetroVan RouteOpt — Delivery Optimizer</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body { margin: 0; background: #0f172a; color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; overflow: hidden; height: 100dvh; display: flex; flex-direction: column; }
+    #map { width: 100%; height: 100%; z-index: 1; }
+    .tab-panel { display: none; flex: 1; overflow-y: auto; padding-bottom: 84px; }
+    .tab-panel.active { display: flex; flex-direction: column; }
+    .pulse-marker {
+      width: 18px; height: 18px; border-radius: 50%; background: #f59e0b; border: 3px solid #fff;
+      box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7); animation: pulse 1.5s infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7); }
+      70% { box-shadow: 0 0 0 14px rgba(245, 158, 11, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+    }
+    .custom-pin {
+      display: flex; align-items: center; justify-content: center; width: 28px; height: 28px;
+      border-radius: 50%; font-weight: 700; font-size: 12px; color: #fff; border: 2px solid #fff;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.45);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Header -->
+  <header class="bg-slate-900 border-b border-slate-800 px-4 py-2.5 flex items-center justify-between shrink-0 z-20">
+    <div>
+      <h1 class="text-base font-bold text-white leading-tight">MetroVan RouteOpt</h1>
+      <p id="depotSubtitle" class="text-[11px] text-slate-400 truncate max-w-[230px]">Depot: 4270 Dawson St, Burnaby</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <span id="stopBadge" class="text-xs font-semibold bg-blue-600/20 text-blue-300 border border-blue-500/30 px-2.5 py-1 rounded-full">0 stops</span>
+    </div>
+  </header>
+
+  <!-- TAB 1: MAP -->
+  <section id="tab-map" class="tab-panel active relative !p-0">
+    <div id="map"></div>
+
+    <!-- Floating Radar & Mode Controls -->
+    <div class="absolute top-3 left-3 right-3 z-[400] flex flex-col gap-2 pointer-events-none">
+      <div class="bg-slate-900/90 backdrop-blur border border-slate-700 rounded-xl p-2.5 shadow-lg pointer-events-auto flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2 text-xs">
+          <span class="font-semibold text-amber-400">Pass-By Radar:</span>
+          <input id="radarRange" type="range" min="0.5" max="3.0" step="0.5" value="1.5" class="w-24 accent-amber-500" />
+          <span id="radarVal" class="font-mono text-slate-200">1.5 km</span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button onclick="optimizeRoute('shortest')" class="text-xs bg-blue-600 hover:bg-blue-500 text-white font-semibold px-2.5 py-1.5 rounded-lg">Shortest</button>
+          <button onclick="optimizeRoute('traffic')" class="text-xs bg-amber-600 hover:bg-amber-500 text-white font-semibold px-2.5 py-1.5 rounded-lg">Avoid Traffic</button>
+        </div>
+      </div>
+      <div id="nearbyBanner" class="hidden bg-amber-500/95 text-slate-950 rounded-xl px-3 py-2 text-xs font-semibold shadow-lg pointer-events-auto"></div>
+    </div>
+
+    <!-- Route Summary Pill -->
+    <div id="mapSummary" class="hidden absolute bottom-20 left-3 right-3 z-[400] bg-slate-900/95 border border-slate-700 rounded-xl p-3 shadow-xl flex items-center justify-between">
+      <div>
+        <div id="summaryMode" class="text-[11px] uppercase tracking-wider text-blue-400 font-bold">Shortest Route</div>
+        <div id="summaryStats" class="text-sm font-bold text-white">-- km · -- min</div>
+      </div>
+      <button onclick="openNavHUD(0)" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-3.5 py-2 rounded-lg">Start Nav</button>
+    </div>
+  </section>
+
+  <!-- TAB 2: ROUTE & NAV -->
+  <section id="tab-route" class="tab-panel p-4 space-y-4">
+    <div class="bg-slate-800/80 border border-slate-700 rounded-xl p-3 space-y-3">
+      <div class="flex items-center justify-between">
+        <span class="text-sm font-bold text-white">Optimization Mode</span>
+        <select id="trafficWindow" class="bg-slate-900 border border-slate-700 text-xs rounded-lg px-2 py-1.5 text-slate-200">
+          <option value="live">Live Time</option>
+          <option value="morning">Morning Peak (7-9:30 AM)</option>
+          <option value="midday">Midday (10 AM-2:30 PM)</option>
+          <option value="afternoon">Afternoon Peak (3-6:30 PM)</option>
+        </select>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="optimizeRoute('shortest')" class="bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold py-2.5 rounded-lg">1. Shortest Time</button>
+        <button onclick="optimizeRoute('traffic')" class="bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold py-2.5 rounded-lg">2. Traffic-Aware</button>
+      </div>
+      <button onclick="exportGoogleMaps()" class="w-full bg-slate-700 hover:bg-slate-600 text-white text-xs font-semibold py-2 rounded-lg">Open Full Route in Google Maps</button>
+    </div>
+
+    <div id="itineraryList" class="space-y-3">
+      <div class="text-center text-slate-400 text-sm py-10">No stops yet. Go to the <b>Import</b> tab to add addresses or load sample stops.</div>
+    </div>
+  </section>
+
+  <!-- TAB 3: IMPORT -->
+  <section id="tab-import" class="tab-panel p-4 space-y-4">
+    <!-- Depot Settings -->
+    <div class="bg-slate-800/80 border border-slate-700 rounded-xl p-3 space-y-2">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold text-white">Station Depot (Start & End)</h2>
+        <button onclick="toggleDepotEdit()" class="text-xs text-blue-400 font-semibold">Edit</button>
+      </div>
+      <p id="depotDisplay" class="text-xs text-slate-300">4270 Dawson Street, Burnaby, BC, Canada</p>
+      <div id="depotEditBox" class="hidden space-y-2 pt-1">
+        <input id="depotInput" type="text" value="4270 Dawson Street, Burnaby, BC, Canada" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
+        <button onclick="updateDepot()" class="bg-blue-600 text-white text-xs font-bold px-3 py-1.5 rounded-lg">Save Depot</button>
+      </div>
+    </div>
+
+    <!-- Screenshot OCR -->
+    <div class="bg-slate-800/80 border border-slate-700 rounded-xl p-3 space-y-3">
+      <h2 class="text-sm font-bold text-white">Import from Screenshot (Gemini Vision)</h2>
+      <input id="geminiKey" type="password" placeholder="Paste Gemini API Key (saved locally on device)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" onchange="localStorage.setItem('gemini_key', this.value)" />
+      <label class="block border-2 border-dashed border-slate-600 rounded-xl p-4 text-center cursor-pointer hover:border-blue-500">
+        <input id="screenshotInput" type="file" accept="image/*" class="hidden" onchange="handleScreenshot(event)" />
+        <div class="text-xs font-semibold text-blue-400">Tap to upload address list screenshot</div>
+        <div id="ocrStatus" class="text-[11px] text-slate-400 mt-1">Extracts Vancouver, North Van, West Van & Burnaby addresses</div>
+      </label>
+    </div>
+
+    <!-- Manual Paste & Samples -->
+    <div class="bg-slate-800/80 border border-slate-700 rounded-xl p-3 space-y-2.5">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold text-white">Manual Address List</h2>
+        <button onclick="loadSampleStops()" class="text-xs bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 px-2.5 py-1 rounded-lg font-semibold">Load Sample Stops</button>
+      </div>
+      <textarea id="manualInput" rows="5" placeholder="Paste one address per line&#10;e.g. 123 Lonsdale Ave, North Vancouver, BC" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-xs text-white"></textarea>
+      <div class="flex gap-2">
+        <button onclick="geocodeManual()" class="flex-1 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold py-2.5 rounded-lg">Add & Geocode Addresses</button>
+        <button onclick="clearStops()" class="bg-rose-600/20 text-rose-300 border border-rose-500/30 text-xs font-bold px-3 py-2.5 rounded-lg">Clear</button>
+      </div>
+      <div id="geocodeStatus" class="text-xs text-slate-400"></div>
+    </div>
+  </section>
+
+  <!-- TAB 4: ANDROID APP -->
+  <section id="tab-android" class="tab-panel p-4 space-y-4">
+    <div class="bg-slate-800/80 border border-slate-700 rounded-xl p-4 space-y-3">
+      <h2 class="text-base font-bold text-white">Install on Android</h2>
+      <ol class="list-decimal list-inside text-xs text-slate-300 space-y-1.5">
+        <li>Open your GitHub Pages URL in <b>Google Chrome</b>.</li>
+        <li>Tap the <b>three-dot menu</b> in the top-right corner.</li>
+        <li>Select <b>Add to Home screen</b> or <b>Install app</b>.</li>
+      </ol>
+      <button onclick="downloadManifest()" class="w-full bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold py-2.5 rounded-lg">Download manifest.json for GitHub / PWABuilder</button>
+    </div>
+  </section>
+
+  <!-- DRIVER NAVIGATION HUD OVERLAY -->
+  <div id="navHUD" class="hidden fixed inset-0 z-[1000] bg-slate-950 flex flex-col justify-between p-4">
+    <div class="space-y-3">
+      <div class="flex items-center justify-between">
+        <span id="hudStopLabel" class="text-xs font-bold uppercase tracking-wider text-blue-400">Stop 1 of 5</span>
+        <div class="flex gap-2">
+          <button id="voiceBtn" onclick="toggleVoice()" class="text-xs bg-slate-800 border border-slate-700 px-2.5 py-1.5 rounded-lg text-white">🔊 Voice On</button>
+          <button onclick="closeNavHUD()" class="text-xs bg-rose-600 px-3 py-1.5 rounded-lg text-white font-bold">Exit</button>
+        </div>
+      </div>
+
+      <!-- Next Maneuver Card -->
+      <div class="bg-emerald-700 rounded-2xl p-4 shadow-xl">
+        <div id="hudDistance" class="text-2xl font-black text-white">400 m</div>
+        <div id="hudInstruction" class="text-lg font-bold text-emerald-50 mt-1">Head north on Dawson St</div>
+        <div id="hudNextPreview" class="text-xs text-emerald-200 mt-2 pt-2 border-t border-emerald-600">Then: Turn right onto Willingdon Ave</div>
+      </div>
+
+      <!-- Nearby Pass-By Alert inside HUD -->
+      <div id="hudNearbyAlert" class="hidden bg-amber-500 text-slate-950 rounded-xl p-3 text-xs font-bold"></div>
+    </div>
+
+    <div class="space-y-3">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-3">
+        <div class="text-xs text-slate-400">Destination</div>
+        <div id="hudAddress" class="text-sm font-bold text-white truncate">123 Lonsdale Ave, North Vancouver</div>
+        <div class="flex gap-2 mt-2.5">
+          <a id="hudGMaps" href="#" target="_blank" class="flex-1 text-center bg-blue-600 text-white text-xs font-bold py-2 rounded-lg">Google Maps</a>
+          <a id="hudWaze" href="#" target="_blank" class="flex-1 text-center bg-sky-500 text-slate-950 text-xs font-bold py-2 rounded-lg">Waze</a>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="nextManeuverSim()" class="bg-slate-800 border border-slate-700 text-white text-xs font-bold py-3 rounded-xl">Simulate Next Turn</button>
+        <button onclick="completeCurrentStop()" class="bg-emerald-600 text-white text-xs font-bold py-3 rounded-xl">Delivered & Next</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom Navigation Bar -->
+  <nav class="fixed bottom-0 left-0 right-0 bg-slate-900 border-t border-slate-800 grid grid-cols-4 h-16 z-30">
+    <button onclick="switchTab('map')" id="nav-map" class="nav-btn flex flex-col items-center justify-center text-blue-400 text-[11px] font-semibold">
+      <span class="text-lg">🗺️</span>Map
+    </button>
+    <button onclick="switchTab('route')" id="nav-route" class="nav-btn flex flex-col items-center justify-center text-slate-400 text-[11px] font-semibold">
+      <span class="text-lg">🧭</span>Route & Nav
+    </button>
+    <button onclick="switchTab('import')" id="nav-import" class="nav-btn flex flex-col items-center justify-center text-slate-400 text-[11px] font-semibold">
+      <span class="text-lg">📸</span>Import
+    </button>
+    <button onclick="switchTab('android')" id="nav-android" class="nav-btn flex flex-col items-center justify-center text-slate-400 text-[11px] font-semibold">
+      <span class="text-lg">📱</span>Android App
+    </button>
+  </nav>
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+
+    // Core State
+    let depot = { name: "Station Depot", address: "4270 Dawson Street, Burnaby, BC, Canada", lat: 49.2666, lng: -123.0085 };
+    let stops = [];
+    let routeLegs = [];
+    let currentMode = 'shortest';
+    let voiceEnabled = true;
+    let activeHudLegIdx = 0;
+    let activeStepIdx = 0;
+
+    // Metro Vancouver Traffic Bottlenecks
+    const bottlenecks = [
+      { name: "Ironworkers Memorial Bridge", lat: 49.2950, lng: -123.0265, radius: 1200, penalty: 1.65 },
+      { name: "Lions Gate Bridge", lat: 49.3150, lng: -123.1380, radius: 1300, penalty: 1.75 },
+      { name: "Downtown Vancouver Core", lat: 49.2827, lng: -123.1207, radius: 1500, penalty: 1.50 },
+      { name: "Hwy 1 Burnaby Corridor", lat: 49.2570, lng: -122.9780, radius: 1400, penalty: 1.45 },
+      { name: "Marine Dr (North/West Van)", lat: 49.3240, lng: -123.1120, radius: 1100, penalty: 1.40 }
+    ];
+
+    // Load saved Gemini key
+    document.getElementById('geminiKey').value = localStorage.getItem('gemini_key') || '';
+
+    // Initialize Leaflet Map
+    const map = L.map('map', { zoomControl: false }).setView([depot.lat, depot.lng], 11);
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      attribution: '&copy; OpenStreetMap & CARTO'
+    }).addTo(map);
+
+    const markersLayer = L.layerGroup().addTo(map);
+    const routeLayer = L.layerGroup().addTo(map);
+    const trafficLayer = L.layerGroup().addTo(map);
+    const radarLayer = L.layerGroup().addTo(map);
+
+    function switchTab(tab) {
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+      document.getElementById('tab-' + tab).classList.add('active');
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.replace('text-blue-400', 'text-slate-400'));
+      document.getElementById('nav-' + tab).classList.replace('text-slate-400', 'text-blue-400');
+      if (tab === 'map') setTimeout(() => map.invalidateSize(), 150);
+    }
+
+    // Distance helper (km)
+    function haversine(lat1, lon1, lat2, lon2) {
+      const R = 6371, dLat = (lat2 - lat1) * Math.PI / 180, dLon = (lon2 - lon1) * Math.PI / 180;
+      const a = Math.sin(dLat/2)**2 + Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLon/2)**2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function renderMap() {
+      markersLayer.clearLayers();
+      // Depot Pin
+      const depotIcon = L.divIcon({ className: '', html: `<div class="custom-pin" style="background:#10b981;">D</div>`, iconSize: [28,28], iconAnchor: [14,14] });
+      L.marker([depot.lat, depot.lng], { icon: depotIcon }).bindPopup(`<b>Depot</b><br>${depot.address}`).addTo(markersLayer);
+
+      stops.forEach((s, i) => {
+        const color = s.delivered ? '#64748b' : '#2563eb';
+        const icon = L.divIcon({ className: '', html: `<div class="custom-pin" style="background:${color};">${i+1}</div>`, iconSize: [28,28], iconAnchor: [14,14] });
+        L.marker([s.lat, s.lng], { icon }).bindPopup(`<b>Stop ${i+1}</b><br>${s.address}`).addTo(markersLayer);
+      });
+
+      document.getElementById('stopBadge').textContent = `${stops.length} stops`;
+    }
+
+    // Load Sample Metro Vancouver Stops
+    function loadSampleStops() {
+      stops = [
+        { address: "123 Lonsdale Ave, North Vancouver, BC", lat: 49.3125, lng: -123.0794, delivered: false },
+        { address: "1450 Marine Dr, West Vancouver, BC", lat: 49.3278, lng: -123.1558, delivered: false },
+        { address: "1055 W Georgia St, Vancouver, BC", lat: 49.2856, lng: -123.1223, delivered: false },
+        { address: "2850 Shaughnessy St / Commercial Dr, Vancouver, BC", lat: 49.2695, lng: -123.0695, delivered: false },
+        { address: "1199 Lynn Valley Rd, North Vancouver, BC", lat: 49.3372, lng: -123.0398, delivered: false },
+        { address: "4567 Kingsway, Burnaby, BC", lat: 49.2286, lng: -123.0018, delivered: false }
+      ];
+      renderMap();
+      optimizeRoute('shortest');
+      switchTab('map');
+    }
+
+    // Geocode Manual Addresses via Nominatim
+    async function geocodeManual() {
+      const lines = document.getElementById('manualInput').value.split('\n').map(l => l.trim()).filter(Boolean);
+      if (!lines.length) return;
+      const status = document.getElementById('geocodeStatus');
+      status.textContent = `Geocoding ${lines.length} addresses...`;
+
+      for (const addr of lines) {
+        const query = addr.toLowerCase().includes('bc') ? addr : `${addr}, Metro Vancouver, BC, Canada`;
+        try {
+          const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`);
+          const data = await res.json();
+          if (data[0]) {
+            stops.push({ address: addr, lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon), delivered: false });
+          }
+        } catch (e) {}
+        await new Promise(r => setTimeout(r, 350));
+      }
+      status.textContent = `Added! Total stops: ${stops.length}`;
+      renderMap();
+      if (stops.length) optimizeRoute(currentMode);
+    }
+
+    // Screenshot OCR via Gemini API
+    async function handleScreenshot(e) {
+      const file = e.target.files[0];
+      const key = document.getElementById('geminiKey').value.trim();
+      const status = document.getElementById('ocrStatus');
+      if (!file) return;
+      if (!key) { status.textContent = "Please paste your Gemini API key above first."; return; }
+
+      status.textContent = "Reading addresses from screenshot...";
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const base64 = reader.result.split(',')[1];
+        try {
+          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{
+                parts: [
+                  { text: "Extract all delivery street addresses from this screenshot. Normalize them for Vancouver, North Vancouver, West Vancouver, or Burnaby, BC, Canada. Return ONLY a plain list with one address per line, no numbering or extra text." },
+                  { inline_data: { mime_type: file.type, data: base64 } }
+                ]
+              }]
+            })
+          });
+          const data = await res.json();
+          const text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+          document.getElementById('manualInput').value = text.trim();
+          status.textContent = "Addresses extracted! Tap 'Add & Geocode Addresses' below.";
+        } catch (err) {
+          status.textContent = "Error reading screenshot. Check your API key.";
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    // Traffic penalty multiplier for edge
+    function edgeCost(a, b, mode) {
+      let dist = haversine(a.lat, a.lng, b.lat, b.lng);
+      if (mode === 'traffic') {
+        const midLat = (a.lat + b.lat) / 2, midLng = (a.lng + b.lng) / 2;
+        const win = document.getElementById('trafficWindow').value;
+        const peakFactor = (win === 'midday') ? 0.4 : 1.0;
+        bottlenecks.forEach(bn => {
+          if (haversine(midLat, midLng, bn.lat, bn.lng) < (bn.radius / 1000) * 1.5) {
+            dist *= (1 + (bn.penalty - 1) * peakFactor);
+          }
+        });
+      }
+      return dist;
+    }
+
+    // Optimize Route (Nearest Neighbor + 2-opt) + OSRM Turn-by-Turn
+    async function optimizeRoute(mode) {
+      if (!stops.length) return;
+      currentMode = mode;
+      trafficLayer.clearLayers();
+
+      if (mode === 'traffic') {
+        bottlenecks.forEach(bn => {
+          L.circle([bn.lat, bn.lng], { radius: bn.radius, color: '#ef4444', fillColor: '#ef4444', fillOpacity: 0.18, weight: 1 })
+            .bindPopup(`<b>Traffic Zone:</b> ${bn.name}`).addTo(trafficLayer);
+        });
+      }
+
+      // Nearest Neighbor
+      let unvisited = [...stops];
+      let ordered = [];
+      let curr = depot;
+      while (unvisited.length) {
+        let bestIdx = 0, bestCost = Infinity;
+        unvisited.forEach((s, idx) => {
+          const c = edgeCost(curr, s, mode);
+          if (c < bestCost) { bestCost = c; bestIdx = idx; }
+        });
+        curr = unvisited.splice(bestIdx, 1)[0];
+        ordered.push(curr);
+      }
+
+      // 2-opt refinement
+      let improved = true;
+      while (improved) {
+        improved = false;
+        for (let i = 0; i < ordered.length - 1; i++) {
+          for (let j = i + 1; j < ordered.length; j++) {
+            const prev = i === 0 ? depot : ordered[i - 1];
+            const next = j === ordered.length - 1 ? depot : ordered[j + 1];
+            const d1 = edgeCost(prev, ordered[i], mode) + edgeCost(ordered[j], next, mode);
+            const d2 = edgeCost(prev, ordered[j], mode) + edgeCost(ordered[i], next, mode);
+            if (d2 + 0.01 < d1) {
+              const seg = ordered.slice(i, j + 1).reverse();
+              ordered.splice(i, j - i + 1, ...seg);
+              improved = true;
+            }
+          }
+        }
+      }
+      stops = ordered;
+      renderMap();
+
+      // Query OSRM for road geometry & turn-by-turn steps
+      const waypoints = [depot, ...stops, depot];
+      const coords = waypoints.map(w => `${w.lng},${w.lat}`).join(';');
+      try {
+        const res = await fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=true`);
+        const data = await res.json();
+        if (data.routes && data.routes[0]) {
+          const r = data.routes[0];
+          routeLegs = r.legs;
+          routeLayer.clearLayers();
+          const poly = L.geoJSON(r.geometry, { style: { color: mode === 'traffic' ? '#f59e0b' : '#3b82f6', weight: 5, opacity: 0.85 } }).addTo(routeLayer);
+          map.fitBounds(poly.getBounds(), { padding: [40, 40] });
+
+          const km = (r.distance / 1000).toFixed(1);
+          const mins = Math.round(r.duration / 60);
+          document.getElementById('mapSummary').classList.remove('hidden');
+          document.getElementById('summaryMode').textContent = mode === 'traffic' ? 'Traffic-Aware Route' : 'Shortest Travel Time';
+          document.getElementById('summaryStats').textContent = `${km} km · ~${mins} min (round trip)`;
+          renderItinerary();
+          updatePassByRadar(0);
+        }
+      } catch (e) {
+        alert("OSRM routing service temporarily busy. Try again in a moment.");
+      }
+    }
+
+    function renderItinerary() {
+      const container = document.getElementById('itineraryList');
+      container.innerHTML = '';
+      stops.forEach((s, i) => {
+        const leg = routeLegs[i];
+        const distKm = leg ? (leg.distance / 1000).toFixed(1) : '--';
+        const durMin = leg ? Math.round(leg.duration / 60) : '--';
+        const stepsHtml = leg ? leg.steps.map(st => {
+          const instr = `${st.maneuver.type} ${st.maneuver.modifier || ''} ${st.name ? 'onto ' + st.name : ''}`.trim();
+          return `<li class="flex justify-between text-[11px] text-slate-300 py-1 border-b border-slate-700/50"><span>${instr}</span><span class="text-slate-400">${Math.round(st.distance)}m</span></li>`;
+        }).join('') : '';
+
+        const gmaps = `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}`;
+        const waze = `https://waze.com/ul?ll=${s.lat},${s.lng}&navigate=yes`;
+
+        container.innerHTML += `
+          <div class="bg-slate-800/90 border border-slate-700 rounded-xl p-3 space-y-2 ${s.delivered ? 'opacity-50' : ''}">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-start gap-2.5">
+                <input type="checkbox" ${s.delivered ? 'checked' : ''} onchange="toggleDelivered(${i})" class="mt-1 w-4 h-4 accent-emerald-500" />
+                <div>
+                  <div class="text-xs font-bold text-blue-400">Stop ${i+1} · ${distKm} km (${durMin} min)</div>
+                  <div class="text-sm font-semibold text-white">${s.address}</div>
+                </div>
+              </div>
+              <button onclick="openNavHUD(${i})" class="bg-emerald-600 text-white text-xs font-bold px-2.5 py-1.5 rounded-lg shrink-0">Start Nav</button>
+            </div>
+            <div class="flex gap-2">
+              <a href="${gmaps}" target="_blank" class="flex-1 text-center bg-slate-700 text-white text-[11px] font-semibold py-1.5 rounded-lg">Google Maps</a>
+              <a href="${waze}" target="_blank" class="flex-1 text-center bg-slate-700 text-sky-300 text-[11px] font-semibold py-1.5 rounded-lg">Waze</a>
+              <button onclick="updatePassByRadar(${i}); switchTab('map')" class="flex-1 bg-amber-500/20 text-amber-300 text-[11px] font-semibold py-1.5 rounded-lg">Pass-By Radar</button>
+            </div>
+            <details class="pt-1">
+              <summary class="text-xs text-slate-400 cursor-pointer font-semibold">Turn-by-Turn Guide (${leg ? leg.steps.length : 0} steps)</summary>
+              <ul class="mt-2 max-h-40 overflow-y-auto">${stepsHtml}</ul>
+            </details>
+          </div>`;
+      });
+    }
+
+    function toggleDelivered(i) {
+      stops[i].delivered = !stops[i].delivered;
+      renderMap();
+      renderItinerary();
+    }
+
+    // Nearby Pass-By Radar
+    document.getElementById('radarRange').addEventListener('input', (e) => {
+      document.getElementById('radarVal').textContent = `${e.target.value} km`;
+      if (stops.length) updatePassByRadar(activeHudLegIdx);
+    });
+
+    function updatePassByRadar(centerIdx) {
+      radarLayer.clearLayers();
+      const center = stops[centerIdx] || depot;
+      const radiusKm = parseFloat(document.getElementById('radarRange').value);
+
+      L.circle([center.lat, center.lng], { radius: radiusKm * 1000, color: '#f59e0b', fillColor: '#f59e0b', fillOpacity: 0.12, dashArray: '6,6' }).addTo(radarLayer);
+
+      const nearby = stops.filter((s, idx) => idx !== centerIdx && !s.delivered && haversine(center.lat, center.lng, s.lat, s.lng) <= radiusKm);
+      nearby.forEach(s => {
+        const pulse = L.divIcon({ className: '', html: `<div class="pulse-marker"></div>`, iconSize: [18,18], iconAnchor: [9,9] });
+        L.marker([s.lat, s.lng], { icon: pulse }).addTo(radarLayer);
+      });
+
+      const banner = document.getElementById('nearbyBanner');
+      const hudAlert = document.getElementById('hudNearbyAlert');
+      if (nearby.length) {
+        const msg = `⚠️ Pass-By Alert: ${nearby.length} unvisited stop(s) within ${radiusKm} km (${nearby[0].address})`;
+        banner.textContent = msg; banner.classList.remove('hidden');
+        hudAlert.textContent = msg; hudAlert.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+        hudAlert.classList.add('hidden');
+      }
+    }
+
+    // Driver Navigation HUD
+    function openNavHUD(legIdx) {
+      if (!routeLegs.length) return;
+      activeHudLegIdx = legIdx;
+      activeStepIdx = 0;
+      document.getElementById('navHUD').classList.remove('hidden');
+      updateHUD();
+      updatePassByRadar(legIdx);
+    }
+
+    function closeNavHUD() { document.getElementById('navHUD').classList.add('hidden'); }
+
+    function updateHUD() {
+      const leg = routeLegs[activeHudLegIdx];
+      const stop = stops[activeHudLegIdx] || depot;
+      const step = leg.steps[activeStepIdx] || leg.steps[leg.steps.length - 1];
+      const nextStep = leg.steps[activeStepIdx + 1];
+
+      const instr = `${step.maneuver.type} ${step.maneuver.modifier || ''} ${step.name ? 'onto ' + step.name : ''}`.trim();
+      document.getElementById('hudStopLabel').textContent = activeHudLegIdx < stops.length ? `Stop ${activeHudLegIdx + 1} of ${stops.length}` : 'Return to Station Depot';
+      document.getElementById('hudDistance').textContent = step.distance >= 1000 ? `${(step.distance/1000).toFixed(1)} km` : `${Math.round(step.distance)} m`;
+      document.getElementById('hudInstruction').textContent = instr;
+      document.getElementById('hudNextPreview').textContent = nextStep ? `Then: ${nextStep.maneuver.type} ${nextStep.maneuver.modifier || ''} ${nextStep.name || ''}` : 'Arrive at destination';
+      document.getElementById('hudAddress').textContent = stop.address;
+      document.getElementById('hudGMaps').href = `https://www.google.com/maps/dir/?api=1&destination=${stop.lat},${stop.lng}`;
+      document.getElementById('hudWaze').href = `https://waze.com/ul?ll=${stop.lat},${stop.lng}&navigate=yes`;
+
+      if (voiceEnabled && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(new SpeechSynthesisUtterance(instr));
+      }
+    }
+
+    function nextManeuverSim() {
+      const leg = routeLegs[activeHudLegIdx];
+      if (activeStepIdx < leg.steps.length - 1) { activeStepIdx++; updateHUD(); }
+    }
+
+    function completeCurrentStop() {
+      if (activeHudLegIdx < stops.length) stops[activeHudLegIdx].delivered = true;
+      renderMap(); renderItinerary();
+      if (activeHudLegIdx < routeLegs.length - 1) { openNavHUD(activeHudLegIdx + 1); }
+      else { closeNavHUD(); }
+    }
+
+    function toggleVoice() {
+      voiceEnabled = !voiceEnabled;
+      document.getElementById('voiceBtn').textContent = voiceEnabled ? '🔊 Voice On' : '🔇 Muted';
+    }
+
+    function exportGoogleMaps() {
+      if (!stops.length) return;
+      const origin = `${depot.lat},${depot.lng}`;
+      const waypoints = stops.map(s => `${s.lat},${s.lng}`).join('|');
+      window.open(`https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${origin}&waypoints=${encodeURIComponent(waypoints)}`, '_blank');
+    }
+
+    function toggleDepotEdit() { document.getElementById('depotEditBox').classList.toggle('hidden'); }
+    async function updateDepot() {
+      const addr = document.getElementById('depotInput').value.trim();
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(addr)}`);
+      const data = await res.json();
+      if (data[0]) {
+        depot = { name: "Station Depot", address: addr, lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon) };
+        document.getElementById('depotDisplay').textContent = addr;
+        document.getElementById('depotSubtitle').textContent = `Depot: ${addr}`;
+        toggleDepotEdit(); renderMap();
+      }
+    }
+
+    function clearStops() { stops = []; routeLegs = []; routeLayer.clearLayers(); radarLayer.clearLayers(); renderMap(); renderItinerary(); }
+
+    function downloadManifest() {
+      const manifest = {
+        name: "MetroVan RouteOpt",
+        short_name: "RouteOpt",
+        start_url: "./",
+        display: "standalone",
+        background_color: "#0f172a",
+        theme_color: "#0f172a",
+        icons: [{ src: "icon-512.png", sizes: "512x512", type: "image/png" }]
+      };
+      const blob = new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'manifest.json'; a.click();
+    }
+
+    renderMap();
+  </script>
+</body>
+</html>
